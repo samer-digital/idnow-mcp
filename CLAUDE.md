@@ -76,7 +76,7 @@ the API reference:
 | Token          | `POST {AUTH_BASE}/oidc/token` — OAuth2 client credentials |
 | List flows     | `GET {API_BASE}/api/v1/flows/{environment}` → `{ content: Flow[], page }` envelope; flow fields include `id`, `name` |
 | Create session | `POST {API_BASE}/api/v1/flows/{flowId}/{environment}/sessions` — JSON body, `{ "metadata": { "subjectId": "…" } }` required (confirmed live) → 201 with `playerUrl` and `sessionContext.{sessionId, sessionStatus}`; status starts `CREATED` (enum: CREATED/RUNNING/EXPIRED/ERROR/ABORTED/COMPLETED) |
-| List sessions  | `GET {API_BASE}/api/v1/flows/{flowId}/{environment}/sessions` → same `{ content, page }` envelope (confirmed live), **per flow**; query params `number` + `size`, 1-based (`page` also honored); items = get-session fields plus `startedAt`, `lastStep` |
+| List sessions  | `GET {API_BASE}/api/v1/flows/{flowId}/{environment}/sessions` → same `{ content, page }` envelope (confirmed live), **per flow**; query params `page` + `size`, 1-based — `?number=` is IGNORED (`number` is only the envelope's field name; Stage 3 probe); newest first; items = get-session fields plus `startedAt`, `lastStep`, `flowId`, `flowVersion`, `environment` |
 | Get session    | `GET {API_BASE}/api/v1/{environment}/sessions/{sessionId}` → FLAT body (no `sessionContext`): `sessionId`, `sessionStatus`, `outcome` (`NO_OUTCOME` until the flow finishes), `createdAt`, `updatedAt`, `subjectId`, `results`, `metadata` |
 
 `{environment}` = `staging` for this assignment. API calls use
@@ -115,9 +115,12 @@ Follow the docs, not symmetry.
   reversed vs the session endpoints; used for discovery only, not exposed in
   src/. Stage 3 open decision: where create_session gets `subjectId` (tool
   param vs generated) — see ENGINEERING_NOTES.md.
-- **List-sessions pagination — RESOLVED (live sandbox):** both `?page=` and
-  `?number=` are honored; we use `number` + `size` (matches the envelope's own
-  field names), 1-based.
+- **List-sessions pagination — RESOLVED (live sandbox; CORRECTED in Stage 3):**
+  the real selector is `page` + `size`, 1-based. Stage 2 concluded "both
+  honored" from probes that used value 1 — indistinguishable from the default.
+  A page-2 probe shows `?page=2` returns the second page (envelope `number: 2`)
+  while `?number=2` silently returns page 1: `?number=` is ignored. Ordering
+  is newest-first (descending `createdAt`), verified across pages.
 
 ## Module layout
 
@@ -157,7 +160,7 @@ One `mapApiError()` used by every tool. Result shape on failure:
 
 | Case | Message style |
 | ---- | ------------- |
-| 400 / 422 | "Invalid request: <server detail>." create_session hint: the flow defines required input data blocks; this flow accepts an empty payload. |
+| 400 / 422 | "Invalid request: <server detail>." create_session hint: the flow defines required input data blocks; this server sends only `metadata.subjectId` (all this flow needs — other flows may demand more). |
 | 401 after retry | "Authentication with the sandbox failed. Check IDNOW_CLIENT_ID / IDNOW_CLIENT_SECRET (staging credentials)." |
 | 403 | "This API client is not allowed to do that in this environment." |
 | 404 | "<Resource> '<id>' not found. Use list_flows / list_sessions to find valid ids." |

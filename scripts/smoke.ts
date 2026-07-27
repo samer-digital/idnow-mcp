@@ -4,7 +4,7 @@
 // The flow id is discovered from list-flows at runtime, never hardcoded.
 
 import { createApiClient } from "../src/api/client.js";
-import { createTrustPlatform, extractSessionId } from "../src/api/trustPlatform.js";
+import { createTrustPlatform } from "../src/api/trustPlatform.js";
 import { createTokenManager } from "../src/auth/tokenManager.js";
 import { loadConfig } from "../src/config.js";
 import { ApiError, AuthError } from "../src/errors.js";
@@ -198,55 +198,59 @@ if (secondId === undefined) {
 }
 log.info(`smoke[4/${STEP_COUNT}] second session created — sessionId=${secondId}`);
 
-// --- 5/7 + 6/7: probe the pagination vocabulary ----------------------------
+// --- 5/7 + 6/7: pinned pagination contract: `page` selects, `size` sizes ---
+// Stage 2's probe used value 1 — indistinguishable from the default — and
+// false-positived on `number`. The discriminating check is page 2: the
+// envelope must echo number=2. (?number= is ignored; see ENGINEERING_NOTES.)
 
-async function probeVocabulary(stepNo: number, param: "page" | "number"): Promise<boolean> {
-  const result = await platform
-    .listSessions(flowId, { [param]: 1, size: 1 })
-    .catch((err: unknown) => failStep(stepNo, `list sessions ?${param}=1&size=1`, err));
-  const honored =
-    result.page !== null && result.page.size === 1 && result.content.length === 1;
-  log.info(
-    `smoke[${stepNo}/${STEP_COUNT}] probe ?${param}=1&size=1 → ` +
-      `content.length=${result.content.length} page=${JSON.stringify(result.page)} honored=${honored}`,
-  );
-  return honored;
-}
+const pageOne = await platform
+  .listSessions(flowId, { page: 1, size: 1 })
+  .catch((err: unknown) => failStep(5, "list sessions {page:1,size:1}", err));
+const pageOneHonored =
+  pageOne.page !== null &&
+  pageOne.page.number === 1 &&
+  pageOne.page.size === 1 &&
+  pageOne.content.length === 1;
+log.info(
+  `smoke[5/${STEP_COUNT}] {page:1,size:1} → page=${JSON.stringify(pageOne.page)} honored=${pageOneHonored}`,
+);
 
-const pageHonored = await probeVocabulary(5, "page");
-const numberHonored = await probeVocabulary(6, "number");
+// This run created two sessions (steps 2 and 4), so page 2 always exists.
+const pageTwo = await platform
+  .listSessions(flowId, { page: 2, size: 1 })
+  .catch((err: unknown) => failStep(6, "list sessions {page:2,size:1}", err));
+const pageTwoHonored = pageTwo.page !== null && pageTwo.page.number === 2;
+log.info(
+  `smoke[6/${STEP_COUNT}] {page:2,size:1} → page=${JSON.stringify(pageTwo.page)} honored=${pageTwoHonored}`,
+);
 
-const vocabulary = numberHonored ? "number" : pageHonored ? "page" : null;
-if (pageHonored && numberHonored) {
-  log.info(
-    "smoke: both param names honored — choosing number+size (matches the envelope's field names); page also works",
+if (!pageOneHonored || !pageTwoHonored) {
+  log.error(
+    "smoke: pagination contract (page+size, 1-based) NOT honored — the page objects above " +
+      "are the evidence. Record reality and re-pin trustPlatform (rule 9).",
   );
-} else if (vocabulary !== null) {
-  log.info(`smoke: pagination vocabulary confirmed — ${vocabulary}+size`);
-} else {
-  log.warn(
-    "smoke: NEITHER page nor number was honored — the page objects above are the evidence. " +
-      "Consult the API reference and record the real params (rule 9). Final list falls back to no params.",
-  );
+  fail();
 }
 
 // --- 7/7: full list must contain both created sessions ---------------------
 
-const finalQuery = vocabulary === null ? undefined : { [vocabulary]: 1, size: FINAL_LIST_SIZE };
 const finalList = await platform
-  .listSessions(flowId, finalQuery)
+  .listSessions(flowId, { page: 1, size: FINAL_LIST_SIZE })
   .catch((err: unknown) => failStep(7, "final list sessions", err));
 
-const firstItem = finalList.content[0];
+// Newest-first ordering (Stage 3 finding) is why the sessions created moments
+// ago must appear on page 1.
+const newestItem = finalList.content[0];
+const oldestItem = finalList.content.at(-1);
 log.info(
-  `smoke: session list item keys: ${
-    firstItem === undefined ? "(empty list)" : Object.keys(firstItem).join(", ")
-  }`,
+  `smoke: list newest createdAt=${newestItem?.createdAt ?? "?"} oldest createdAt=${
+    oldestItem?.createdAt ?? "?"
+  } (expect descending)`,
 );
 
 const listedIds = new Set(
   finalList.content
-    .map((item) => extractSessionId(item))
+    .map((item) => item.sessionId)
     .filter((value): value is string => value !== undefined),
 );
 for (const [label, id] of [
@@ -273,8 +277,8 @@ log.info(
 
 log.info("smoke: OK — auth → flows → create ×2 → get → list green");
 log.info(
-  `smoke: record in docs — pagination=${vocabulary === null ? "UNRESOLVED" : `${vocabulary}+size`}; ` +
+  "smoke: record in docs — pagination=page+size (1-based; ?number= ignored); " +
     "create requires metadata.subjectId (JSON body accepted); " +
     `sessionContext.sessionId ${idViaDocsPath ? "confirmed" : "NOT the id location"}; ` +
-    "get-session body printed above for Stage 3 curation",
+    "get-session body printed above for tool curation",
 );

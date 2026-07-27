@@ -157,3 +157,82 @@ export function apiInvalidResponse(summary?: string): ApiError {
     }.`,
   });
 }
+
+// ---------------------------------------------------------------------------
+// Tool-facing error payloads (Stage 3). Every failed tool call returns
+// { error: { code, message, hint? } } as JSON text; mapApiError is the single
+// translation from thrown errors to that payload — the CLAUDE.md error table,
+// implemented once.
+
+export interface ToolErrorPayload {
+  readonly code: string;
+  readonly message: string;
+  readonly hint?: string;
+}
+
+export interface ToolErrorContext {
+  // Fills "<Resource> '<id>' not found" so a 404 names the id the model sent.
+  readonly resource?: "Flow" | "Session";
+  readonly id?: string;
+  // Extra guidance for 400/422 (create_session explains input data blocks).
+  readonly invalidRequestHint?: string;
+}
+
+// Input rejected by the tool layer itself, before any network call.
+export function statusFilterInvalid(given: string, valid: readonly string[]): ToolErrorPayload {
+  return {
+    code: "invalid_request",
+    message: `Invalid request: "${clip(given, OAUTH_FIELD_MAX_CHARS)}" is not a session status.`,
+    hint: `Valid values (any letter case): ${valid.join(", ")}.`,
+  };
+}
+
+export function mapApiError(err: unknown, ctx: ToolErrorContext = {}): ToolErrorPayload {
+  if (err instanceof AuthError) {
+    // The token refresh inside this tool call failed; the AuthError message
+    // may carry OAuth detail, but the model only needs the actionable part.
+    return {
+      code: "auth_failed",
+      message:
+        "Authentication with the sandbox failed. " +
+        "Check IDNOW_CLIENT_ID / IDNOW_CLIENT_SECRET (staging credentials).",
+    };
+  }
+  if (err instanceof ApiError) {
+    switch (err.code) {
+      case "invalid_request": {
+        const base: ToolErrorPayload = {
+          code: err.code,
+          message: `Invalid request: ${err.detail ?? "the sandbox rejected the request"}.`,
+        };
+        return ctx.invalidRequestHint === undefined
+          ? base
+          : { ...base, hint: ctx.invalidRequestHint };
+      }
+      case "not_found": {
+        const subject =
+          ctx.resource === undefined ? "Resource" : `${ctx.resource} '${ctx.id ?? "unknown id"}'`;
+        return {
+          code: err.code,
+          message: `${subject} not found. Use list_flows / list_sessions to find valid ids.`,
+        };
+      }
+      case "forbidden":
+        return {
+          code: err.code,
+          message: "This API client is not allowed to do that in this environment.",
+        };
+      case "rate_limited":
+        return { code: err.code, message: "Rate limited by the sandbox. Wait a moment and retry." };
+      case "server_error":
+        return { code: err.code, message: `Trust Platform error (${err.status ?? 500}). Try again.` };
+      default:
+        // auth_failed / timeout / network / invalid_response (and any oddball
+        // status): the factories above already wrote the table wording.
+        return { code: err.code, message: err.message };
+    }
+  }
+  // Not an ApiError/AuthError: a bug in this server, not a sandbox condition.
+  // The raw detail goes to stderr (results.ts logs it), never to the model.
+  return { code: "internal", message: "Unexpected error inside the MCP server. See server logs." };
+}

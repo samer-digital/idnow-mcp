@@ -13,7 +13,7 @@
     "start": "node --env-file=.env dist/index.js",
     "test": "vitest run",
     "smoke": "node --env-file=.env --import tsx scripts/smoke.ts",
-    "inspect": "npx @modelcontextprotocol/inspector npx tsx src/index.ts"
+    "inspect": "npx @modelcontextprotocol/inspector node --env-file=.env --import tsx src/index.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",

@@ -1,10 +1,25 @@
 import { apiInvalidResponse } from "../errors.js";
-import type { ApiClient, QueryParams } from "./client.js";
-import type { CreatedSession, Flow, PageInfo, Paginated, Session } from "./types.js";
+import type { ApiClient } from "./client.js";
+import type {
+  CreatedSession,
+  Flow,
+  PageInfo,
+  Paginated,
+  Session,
+  SessionSummary,
+} from "./types.js";
 
 // The only module that knows Trust Platform paths. The asymmetry is the
 // documented API, not an accident: create/list sessions are flow-scoped,
 // get-session is not (see CLAUDE.md endpoint map).
+
+// Page selection for the sessions list. The wire param is `page` (1-based) —
+// the envelope's own field is called `number`, but the sandbox IGNORES
+// `?number=` as a query param (probed live in Stage 3; see ENGINEERING_NOTES).
+export interface SessionPageQuery {
+  readonly page?: number;
+  readonly size?: number;
+}
 
 export interface TrustPlatform {
   listFlows(): Promise<Paginated<Flow>>;
@@ -14,12 +29,8 @@ export interface TrustPlatform {
     flowId: string,
     body: Readonly<Record<string, unknown>>,
   ): Promise<CreatedSession>;
-  // `query` is a passthrough for Stage 2's pagination-vocabulary probe;
-  // Stage 3 pins it to the confirmed parameter names.
-  listSessions(
-    flowId: string,
-    query?: QueryParams,
-  ): Promise<Paginated<Record<string, unknown>>>;
+  // Pinned to the confirmed wire vocabulary (Stage 3): `page` + `size`.
+  listSessions(flowId: string, query?: SessionPageQuery): Promise<Paginated<SessionSummary>>;
   getSession(sessionId: string): Promise<Session>;
 }
 
@@ -90,11 +101,10 @@ function parseEnvelope(body: unknown, what: string): Paginated<Record<string, un
   return { content: items, page: parsePage(body["page"]) };
 }
 
-// The flow's live OpenAPI spec confirms create nests id and status under
-// sessionContext; top-level spellings stay as fallbacks for the endpoints
-// whose shape is still unconfirmed (get, list items). Exported so smoke.ts
-// sniffs list items with the same logic.
-export function extractSessionId(record: Record<string, unknown>): string | undefined {
+// Create nests id/status under sessionContext (confirmed live); get-session
+// and list items use flat top-level fields — one tolerant extractor covers
+// all three shapes.
+function extractSessionId(record: Record<string, unknown>): string | undefined {
   const context = record["sessionContext"];
   if (isRecord(context)) {
     const nested = idField(context, "sessionId");
@@ -148,8 +158,24 @@ export function createTrustPlatform(client: ApiClient, environment: string): Tru
     },
 
     async listSessions(flowId, query) {
-      const path = `/api/v1/flows/${encodeURIComponent(flowId)}/${env}/sessions`;
-      return parseEnvelope(await client.request(path, { query }), "sessions");
+      const params: Record<string, number> = {};
+      if (query?.page !== undefined) params["page"] = query.page;
+      if (query?.size !== undefined) params["size"] = query.size;
+      const envelope = parseEnvelope(
+        await client.request(`/api/v1/flows/${encodeURIComponent(flowId)}/${env}/sessions`, {
+          query: params,
+        }),
+        "sessions",
+      );
+      const sessions = envelope.content.map(
+        (record): SessionSummary => ({
+          sessionId: extractSessionId(record),
+          sessionStatus: extractSessionStatus(record),
+          subjectId: stringField(record, "subjectId"),
+          createdAt: stringField(record, "createdAt"),
+        }),
+      );
+      return { content: sessions, page: envelope.page };
     },
 
     async getSession(sessionId) {
@@ -164,6 +190,9 @@ export function createTrustPlatform(client: ApiClient, environment: string): Tru
         sessionId: extractSessionId(parsed),
         sessionStatus: extractSessionStatus(parsed),
         outcome: stringField(parsed, "outcome"),
+        subjectId: stringField(parsed, "subjectId"),
+        createdAt: stringField(parsed, "createdAt"),
+        updatedAt: stringField(parsed, "updatedAt"),
         raw: parsed,
       };
     },
