@@ -43,7 +43,8 @@ Config from environment variables (`node --env-file=.env` in npm scripts).
 
 Env vars: `IDNOW_CLIENT_ID`, `IDNOW_CLIENT_SECRET`,
 `IDNOW_API_BASE` (default `https://api.eu.platform.idnow.sx`),
-`IDNOW_AUTH_BASE` (see Verify-first below), `IDNOW_ENV` (default `staging`).
+`IDNOW_AUTH_BASE` (default `https://auth.eu.platform.idnow.sx` — separate host
+from the API; see Verify-first), `IDNOW_ENV` (default `staging`).
 `.env` is gitignored; `.env.example` is committed.
 
 ## Code style (what "clean" means here)
@@ -73,9 +74,9 @@ the API reference:
 | Purpose        | Endpoint |
 | -------------- | -------- |
 | Token          | `POST {AUTH_BASE}/oidc/token` — OAuth2 client credentials |
-| List flows     | `GET {API_BASE}/api/v1/flows/{environment}` → flows with `id` |
+| List flows     | `GET {API_BASE}/api/v1/flows/{environment}` → `{ content: Flow[], page }` envelope; flow fields include `id`, `name` |
 | Create session | `POST {API_BASE}/api/v1/flows/{flowId}/{environment}/sessions` → 201, returns `playerUrl`, `sessionContext.sessionId`, `sessionStatus: "CREATED"` (moves to `RUNNING`) |
-| List sessions  | `GET {API_BASE}/api/v1/flows/{flowId}/{environment}/sessions` → paginated, **per flow** |
+| List sessions  | `GET {API_BASE}/api/v1/flows/{flowId}/{environment}/sessions` → paginated (expect the same `{ content, page }` envelope — confirm in Stage 2), **per flow** |
 | Get session    | `GET {API_BASE}/api/v1/{environment}/sessions/{sessionId}` → `sessionStatus`, `outcome` |
 
 `{environment}` = `staging` for this assignment. API calls use
@@ -87,22 +88,33 @@ Follow the docs, not symmetry.
 
 ### Verify-first (Stage 1, against the real sandbox, before any MCP code)
 
-- **AUTH_BASE:** the docs say there are two distinct base URLs (auth vs API). My
-  fetch of the Authenticate page truncated at that table. I will read
-  https://docs.eu.platform.idnow.sx/docs/integration/authenticate in the browser
-  and paste the correct auth base URL into `.env`. First guess to try:
-  `https://api.eu.platform.idnow.sx`.
-- **Token request encoding:** try `application/x-www-form-urlencoded` body
-  (`grant_type=client_credentials&client_id=…&client_secret=…`) first; if
-  rejected, try HTTP Basic auth (`client_secret_basic`). Record which one worked
-  in ENGINEERING_NOTES.md.
+- **AUTH_BASE — RESOLVED (docs Authenticate page, checked in browser):** auth
+  and API are two separate hosts. Sandbox auth base:
+  `https://auth.eu.platform.idnow.sx` (docs show the production `.io` pair; the
+  quickstart maps `.io` → `.sx` for sandbox). If the token call fails there
+  with a DNS error or 404, fall back to `https://auth.eu.platform.idnow.io`
+  and record which host worked in ENGINEERING_NOTES.md.
+- **Token request encoding — RESOLVED (docs):** `client_secret_post` —
+  `application/x-www-form-urlencoded` body
+  (`grant_type=client_credentials&client_id=…&client_secret=…`). Response:
+  `{ access_token, expires_in (example: 86400), token_type: "Bearer" }`, no
+  `refresh_token` (refreshing = requesting a new token). `client_secret_basic`
+  is a fallback only if the sandbox rejects the form body — not implemented
+  preemptively.
+- **List-flows response shape — RESOLVED (live sandbox):** pagination envelope
+  `{ content: [ { id, name, … } ], page: { size, number, totalElements,
+  totalPages } }`. First page came back with `number: 1` — page numbering
+  looks 1-based.
 - **Create-session payload:** the body is dynamic per flow (required data
   blocks). The account has one dummy flow with an empty method selector, so `{}`
   is the first guess. If it 400/422s, fetch the flow's generated OpenAPI spec
   (`Get flow OpenAPI spec` endpoint in the API reference) and read the required
   body from there.
-- **List-sessions pagination:** confirm the query parameter names from the API
-  reference / a live response.
+- **List-sessions pagination:** the flows `page` object teaches the probable
+  vocabulary — `size`, `number` (1-based), `totalElements`, `totalPages` — so
+  the query params are probably `number` + `size` (or `page` + `size`).
+  Confirm the exact names in Stage 2 against the API reference / a live
+  response.
 
 ## Module layout
 
