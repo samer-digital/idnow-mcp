@@ -75,9 +75,9 @@ the API reference:
 | -------------- | -------- |
 | Token          | `POST {AUTH_BASE}/oidc/token` — OAuth2 client credentials |
 | List flows     | `GET {API_BASE}/api/v1/flows/{environment}` → `{ content: Flow[], page }` envelope; flow fields include `id`, `name` |
-| Create session | `POST {API_BASE}/api/v1/flows/{flowId}/{environment}/sessions` → 201, returns `playerUrl`, `sessionContext.sessionId`, `sessionStatus: "CREATED"` (moves to `RUNNING`) |
-| List sessions  | `GET {API_BASE}/api/v1/flows/{flowId}/{environment}/sessions` → paginated (expect the same `{ content, page }` envelope — confirm in Stage 2), **per flow** |
-| Get session    | `GET {API_BASE}/api/v1/{environment}/sessions/{sessionId}` → `sessionStatus`, `outcome` |
+| Create session | `POST {API_BASE}/api/v1/flows/{flowId}/{environment}/sessions` — JSON body, `{ "metadata": { "subjectId": "…" } }` required (confirmed live) → 201 with `playerUrl` and `sessionContext.{sessionId, sessionStatus}`; status starts `CREATED` (enum: CREATED/RUNNING/EXPIRED/ERROR/ABORTED/COMPLETED) |
+| List sessions  | `GET {API_BASE}/api/v1/flows/{flowId}/{environment}/sessions` → same `{ content, page }` envelope (confirmed live), **per flow**; query params `number` + `size`, 1-based (`page` also honored); items = get-session fields plus `startedAt`, `lastStep` |
+| Get session    | `GET {API_BASE}/api/v1/{environment}/sessions/{sessionId}` → FLAT body (no `sessionContext`): `sessionId`, `sessionStatus`, `outcome` (`NO_OUTCOME` until the flow finishes), `createdAt`, `updatedAt`, `subjectId`, `results`, `metadata` |
 
 `{environment}` = `staging` for this assignment. API calls use
 `Authorization: Bearer <token>`.
@@ -105,16 +105,19 @@ Follow the docs, not symmetry.
   `{ content: [ { id, name, … } ], page: { size, number, totalElements,
   totalPages } }`. First page came back with `number: 1` — page numbering
   looks 1-based.
-- **Create-session payload:** the body is dynamic per flow (required data
-  blocks). The account has one dummy flow with an empty method selector, so `{}`
-  is the first guess. If it 400/422s, fetch the flow's generated OpenAPI spec
-  (`Get flow OpenAPI spec` endpoint in the API reference) and read the required
-  body from there.
-- **List-sessions pagination:** the flows `page` object teaches the probable
-  vocabulary — `size`, `number` (1-based), `totalElements`, `totalPages` — so
-  the query params are probably `number` + `size` (or `page` + `size`).
-  Confirm the exact names in Stage 2 against the API reference / a live
-  response.
+- **Create-session payload — RESOLVED (live sandbox + flow spec):** `{}` is
+  rejected (400 "metadata is required"). Every flow requires
+  `metadata.subjectId` (the caller's internal reference for the person being
+  verified); this dummy flow needs nothing else. The generated flow spec
+  advertises `multipart/form-data` with bracketed names, but the docs' nested
+  JSON body works live (201) — we send JSON. Flow spec endpoint, verified
+  live: `GET {API_BASE}/api/v1/flows/{environment}/{flowId}` — segment order
+  reversed vs the session endpoints; used for discovery only, not exposed in
+  src/. Stage 3 open decision: where create_session gets `subjectId` (tool
+  param vs generated) — see ENGINEERING_NOTES.md.
+- **List-sessions pagination — RESOLVED (live sandbox):** both `?page=` and
+  `?number=` are honored; we use `number` + `size` (matches the envelope's own
+  field names), 1-based.
 
 ## Module layout
 
