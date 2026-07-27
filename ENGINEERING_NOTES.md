@@ -109,3 +109,7 @@ what was wrong → the fix → commit ref.
   guidance. Training-data memory of the older `server.tool()` API would have
   been wrong here.
 - Commit ref: stage 3 commit.
+
+## Stage 4 — tests (2026-07-28)
+
+- suite validated by mutation check (3/3 caught).
