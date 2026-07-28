@@ -1,0 +1,24 @@
+# GitLab CI for the IDnow Trust Platform MCP server (take-home).
+#
+# One job: install → unit tests → TypeScript build. Everything runs offline —
+# the tests inject a mock fetch and read no IDNOW_* variables.
+# `npm run smoke` is deliberately NOT in CI: it exercises the live sandbox and
+# needs IDNOW_CLIENT_ID / IDNOW_CLIENT_SECRET, and this pipeline carries no
+# secrets. No deploy stage — an MCP client spawns the server itself.
+
+image: node:20
+
+# Cache npm's download cache (not node_modules), keyed on the lockfile;
+# `npm ci` is pointed at it below and still does a clean install every run.
+cache:
+  key:
+    files:
+      - package-lock.json
+  paths:
+    - .npm/
+
+test-and-build:
+  script:
+    - npm ci --cache .npm --prefer-offline
+    - npm test
+    - npm run build
