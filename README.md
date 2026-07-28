@@ -5,37 +5,168 @@ Trust Platform sandbox: list verification flows, create sessions, list
 sessions, and check a session's status. Runs over stdio with OAuth2
 client-credentials auth against the staging environment.
 
-**Status: work in progress** — take-home assignment under construction; see
-`CLAUDE.md` for the build brief.
-
 ## Requirements
 
-_TODO_
+- Node.js ≥ 20.6 (native `fetch` and `--env-file` support)
+- npm
+- The two staging credentials from the assignment email
 
 ## Setup
 
-_TODO_
+```bash
+npm install
+cp .env.example .env   # paste IDNOW_CLIENT_ID and IDNOW_CLIENT_SECRET
+npm run build
+npm test               # offline — fetch is mocked
+npm run smoke          # optional live check: auth → flows → create → get → list
+```
+
+Only the two credentials are required; `IDNOW_API_BASE`, `IDNOW_AUTH_BASE`, and
+`IDNOW_ENV` default to the staging sandbox (see `.env.example`).
+
+**Secrets.** The assignment allows hardcoding credentials — this is an identity
+company, so they live in env vars on purpose. `.env` is gitignored, nothing in
+the repo or its history contains a secret, and the server never logs or echoes
+tokens or credentials. The repo stays private (or ships as a zip that includes
+`.env` for reviewer convenience).
 
 ## Run
 
-_TODO_
+An MCP client normally spawns the server itself (next section). To run it
+standalone: `npm start` (built) or `npm run dev` (tsx from source) — it speaks
+MCP on stdio and waits for a client, so on its own it just sits there; logs go
+to stderr.
 
 ## Connect a client
 
-_TODO_
+**Claude Code** — this repo ships a project-scope [`.mcp.json`](.mcp.json), so
+from the repo root (after Setup):
+
+```bash
+claude        # approve the "idnow-trust" server when prompted, then /mcp to verify
+```
+
+To use it from any directory instead, register at user scope with absolute
+paths:
+
+```bash
+claude mcp add --scope user idnow-trust -- node --env-file=/ABSOLUTE/PATH/TO/idnow-mcp/.env /ABSOLUTE/PATH/TO/idnow-mcp/dist/index.js
+# later: claude mcp remove --scope user idnow-trust
+```
+
+**Claude Desktop** — add to `claude_desktop_config.json` (macOS:
+`~/Library/Application Support/Claude/`, Windows: `%APPDATA%\Claude\`;
+absolute paths, `node` must be on the app's PATH):
+
+```json
+{
+  "mcpServers": {
+    "idnow-trust": {
+      "command": "node",
+      "args": [
+        "--env-file=/ABSOLUTE/PATH/TO/idnow-mcp/.env",
+        "/ABSOLUTE/PATH/TO/idnow-mcp/dist/index.js"
+      ]
+    }
+  }
+}
+```
+
+**MCP Inspector** — `npm run inspect` opens the Inspector UI wired to the
+server (via tsx, no build needed).
 
 ## Tools
 
-_TODO_
+| Tool | Input | Returns |
+| ---- | ----- | ------- |
+| `list_flows` | — | `{ flows: [{ id, name }], count }` |
+| `create_session` | `flow_id` (required); `subject_id` (optional — your reference for the person or case being verified; auto-generated when omitted) | `{ session_id, status, player_url, flow_id, subject_id }` |
+| `list_sessions` | `flow_id` (optional — omit to search all flows); `status` (optional — CREATED, RUNNING, EXPIRED, ERROR, ABORTED or COMPLETED, any letter case); `limit` (1–50, default 10) | `{ sessions: [{ session_id, flow_id, status, subject_id, created_at }], count, total }` |
+| `get_session` | `session_id` (required) | `{ session_id, status, outcome, subject_id, created_at, updated_at }` |
+
+`player_url` is the link the person being verified opens. `outcome` stays
+`NO_OUTCOME` until the flow finishes. `list_sessions` returns newest first and
+searches the 50 most recent sessions of each queried flow; `total` counts
+sessions existing across those flows before status filtering.
 
 ## Design notes
 
-_TODO_
+- One-way layering: `tools → trustPlatform → client → tokenManager`. IO (fetch,
+  env) is injected at the composition root (`src/index.ts`), so everything
+  above it is tested without a network.
+- Token handling: the access token is cached until 60 s before expiry;
+  concurrent refreshes are single-flight (parallel tool calls share one token
+  request); on a 401 the client invalidates the cache and retries exactly once
+  — a second 401 becomes a clean auth error.
+- Curated outputs: tools return small, flat JSON. The wire's `results` and
+  `metadata` carry the verification data (PII) and are deliberately never
+  extracted by any tool — the LLM gets the minimum surface it needs.
+- Errors: handlers never throw across the MCP boundary. Every failure becomes
+  `isError: true` with `{ error: { code, message, hint? } }`; all wording lives
+  in `src/errors.ts` (table below). Inputs are validated by zod before any
+  network call.
+- Logging: stderr only — stdout carries the MCP JSON-RPC stream. No
+  `console.log` anywhere; tokens and credentials never appear in logs or
+  errors.
+- `list_sessions` aggregation: the API only lists sessions per flow, so when
+  `flow_id` is omitted the tool fans out one request per flow and merges. There
+  is no server-side status query param — the status filter and the
+  newest-first sort across flows are client-side.
+
+### Error taxonomy
+
+| Code | When | The model sees |
+| ---- | ---- | -------------- |
+| `invalid_request` | 400/422 from the API; or a bad `status` value, rejected before any network call | "Invalid request: \<server detail\>." — `create_session` adds a hint that the flow defines required input data blocks |
+| `auth_failed` | token request rejected, or a 401 that survives the single retry | "Authentication with the sandbox failed. Check IDNOW_CLIENT_ID / IDNOW_CLIENT_SECRET (staging credentials)." |
+| `forbidden` | 403 | "This API client is not allowed to do that in this environment." |
+| `not_found` | 404 | "Flow/Session '\<id\>' not found. Use list_flows / list_sessions to find valid ids." |
+| `rate_limited` | 429 | "Rate limited by the sandbox. Wait a moment and retry." |
+| `server_error` | 5xx | "Trust Platform error (\<status\>). Try again." |
+| `timeout` / `network` | no response within 15 s / DNS, connection refused, … | "Request to the sandbox timed out after 15s." / "Could not reach the sandbox (\<code\>). Check connectivity." |
+| `invalid_response` | 2xx body missing expected fields | "Sandbox returned an unexpected response shape — …" |
+| `internal` | a bug in this server | a generic message; detail goes to stderr, never to the model |
 
 ## Testing
 
-_TODO_
+`npm test` — 12 vitest tests, no network (the client takes an injected fetch):
+
+- token manager: cached token reused inside the expiry skew; refreshed at the
+  boundary; two concurrent `getToken()` calls share one token request;
+  `invalidate()` forces a fresh request.
+- client: 401 → invalidate + one retry → success; second 401 → clean
+  `auth_failed`; timeout → clean error with no retry; a non-JSON error body
+  still maps cleanly.
+- tools: `create_session` curates the nested create response; `list_sessions`
+  merges flows, sorts newest first, filters status case-insensitively and
+  truncates at `limit`; an invalid status is rejected with zero fetch calls; a
+  bearer token planted in a 5xx body never reaches the tool error text.
 
 ## Sandbox notes
 
-_TODO_
+- The credentials are a **shared sandbox account** — `list_sessions` reports
+  ~47 accumulated sessions from everyone who has used them, not just this
+  server.
+- The account has one dummy flow, **"Test1"**. Nobody completes it, so fresh
+  sessions sit at CREATED/RUNNING and later become EXPIRED. Statuses observed
+  live: CREATED, RUNNING, EXPIRED, COMPLETED (the enum also defines ERROR and
+  ABORTED).
+- Creating a session requires `metadata.subjectId` (a 400 without it) — the
+  server sends the tool's `subject_id`, or auto-generates
+  `mcp-<yyyymmdd>-<6 hex>` when omitted.
+- Get-session is **not** flow-scoped (`/api/v1/{env}/sessions/{id}`) while
+  create/list are (`/api/v1/flows/{flowId}/{env}/sessions`) — a deliberate API
+  asymmetry, followed as documented.
+- Dependency audit, parked deliberately: `npm audit` reports
+  GHSA-frvp-7c67-39w9 (moderate) — a path traversal in `@hono/node-server`'s
+  `serve-static` on Windows, transitive via the MCP SDK's bundled HTTP
+  transport. This server is stdio-only and never loads that transport; to be
+  revisited on the next SDK upgrade rather than force-bumped now.
+- Completing the player flow (on this dummy flow, selecting a method is the whole flow) drives the session to COMPLETED with outcome accepted. Unopened sessions move CREATED → RUNNING on the platform side shortly after creation and stay RUNNING until platform-side expiry (observed: still RUNNING after ~13h; sessions from 8 days earlier were EXPIRED).
+
+## Deliverables
+
+- [`TRANSCRIPT.md`](TRANSCRIPT.md) — the three assignment prompts run against
+  the finished server from a fresh Claude Code session.
+- [`ENGINEERING_NOTES.md`](ENGINEERING_NOTES.md) — the log of corrections made
+  to AI-generated code during the build.
