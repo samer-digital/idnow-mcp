@@ -25,10 +25,8 @@ Only the two credentials are required; `IDNOW_API_BASE`, `IDNOW_AUTH_BASE`, and
 `IDNOW_ENV` default to the staging sandbox (see `.env.example`).
 
 **Secrets.** The assignment allows hardcoding credentials — this is an identity
-company, so they live in env vars on purpose. `.env` is gitignored, nothing in
-the repo or its history contains a secret, and the server never logs or echoes
-tokens or credentials. The repo stays private (or ships as a zip that includes
-`.env` for reviewer convenience).
+company, so they live in env vars on purpose; the specifics are under
+[Security considerations](#security-considerations).
 
 ## Run
 
@@ -131,6 +129,31 @@ sessions existing across those flows before status filtering.
 | `invalid_response` | 2xx body missing expected fields | "Sandbox returned an unexpected response shape — …" |
 | `internal` | a bug in this server | a generic message; detail goes to stderr, never to the model |
 
+## Security considerations
+
+- **Credentials live in env vars, nowhere else.** `.env` is gitignored and no
+  commit in the repo's history has ever touched it (only `.env.example` is
+  tracked, without values). The repo stays private, or ships as a zip that
+  includes `.env` for reviewer convenience.
+- **Tokens never reach logs or tool output.** The access token exists only in
+  the auth/client layer (`tokenManager`, `client`) — `src/tools/` and the API
+  adapter never see it — and log lines record URL, status, and expiry, never
+  the token itself. Enforced, not just intended: the regression test *"never
+  leaks a bearer token from a 5xx body into the tool error text"*
+  ([`tests/tools.test.ts`](tests/tools.test.ts)) plants a bearer token in a
+  hostile 5xx body and fails if any of it reaches the model-visible error.
+- **Least-privilege tool surface.** The Trust Platform's datablocks and files
+  endpoints carry the verification data (PII) and are deliberately not exposed
+  as tools. Even `get_session` drops the wire body's `results` and `metadata`
+  fields — see the curation comment in its handler,
+  [`src/tools/getSession.ts`](src/tools/getSession.ts) — and `list_sessions`
+  items do the same, so the LLM gets the minimum surface it needs.
+- **Dependency audit, parked deliberately.** `npm audit` reports
+  GHSA-frvp-7c67-39w9 (moderate) — a path traversal in `@hono/node-server`'s
+  `serve-static` on Windows, transitive via the MCP SDK's bundled HTTP
+  transport. This server is stdio-only and never loads that transport; to be
+  revisited on the next SDK upgrade rather than force-bumped now.
+
 ## Testing
 
 `npm test` — 12 vitest tests, no network (the client takes an injected fetch):
@@ -161,11 +184,6 @@ sessions existing across those flows before status filtering.
 - Get-session is **not** flow-scoped (`/api/v1/{env}/sessions/{id}`) while
   create/list are (`/api/v1/flows/{flowId}/{env}/sessions`) — a deliberate API
   asymmetry, followed as documented.
-- Dependency audit, parked deliberately: `npm audit` reports
-  GHSA-frvp-7c67-39w9 (moderate) — a path traversal in `@hono/node-server`'s
-  `serve-static` on Windows, transitive via the MCP SDK's bundled HTTP
-  transport. This server is stdio-only and never loads that transport; to be
-  revisited on the next SDK upgrade rather than force-bumped now.
 - Completing the player flow (on this dummy flow, selecting a method is the whole flow) drives the session to COMPLETED with outcome accepted. Unopened sessions move CREATED → RUNNING on the platform side shortly after creation and stay RUNNING until platform-side expiry (observed: still RUNNING after ~13h; sessions from 8 days earlier were EXPIRED).
 
 ## Deliverables
