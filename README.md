@@ -194,3 +194,17 @@ sessions existing across those flows before status filtering.
   chaining cases run in fresh sessions; 5/5 pass on run 1.
 - [`ENGINEERING_NOTES.md`](ENGINEERING_NOTES.md) — the log of corrections made
   to AI-generated code during the build.
+
+## Production path
+
+This server is deliberately sandbox-shaped; in production the shape changes in
+known ways: webhooks instead of polling `get_session` for status; the
+streamable HTTP transport instead of stdio, secured the way the MCP
+authorization spec describes — OAuth 2.1 with PKCE, plus Dynamic Client
+Registration so clients onboard without manual setup; deployment on AWS via
+Terraform; credentials from a secrets manager instead of a `.env` file; and an
+audit log of every tool call.
+
+*Transparency: the core assignment was built within the 3–4 h timebox; the
+schema eval, the security section, the CI pipeline, and these notes were added
+afterwards as separate, clearly labeled commits.*
