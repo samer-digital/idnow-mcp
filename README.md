@@ -112,6 +112,10 @@ sessions existing across those flows before status filtering.
   `flow_id` is omitted the tool fans out one request per flow and merges. There
   is no server-side status query param — the status filter and the
   newest-first sort across flows are client-side.
+- Bounded window (surfaced by the eval): `list_sessions` inspects only the
+  newest 50 sessions per flow (page 1, size 50), so once a flow exceeds 50
+  sessions — this account is at that boundary — older ones drop out of
+  filtered results.
 
 ### Error taxonomy
 
@@ -168,5 +172,7 @@ sessions existing across those flows before status filtering.
 
 - [`TRANSCRIPT.md`](TRANSCRIPT.md) — the three assignment prompts run against
   the finished server from a fresh Claude Code session.
+- [`EVAL.md`](EVAL.md) — schema eval: five pre-registered tool-selection and
+  chaining cases run in fresh sessions; 5/5 pass on run 1.
 - [`ENGINEERING_NOTES.md`](ENGINEERING_NOTES.md) — the log of corrections made
   to AI-generated code during the build.

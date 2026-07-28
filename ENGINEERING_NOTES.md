@@ -113,3 +113,17 @@ what was wrong → the fix → commit ref.
 ## Stage 4 — tests (2026-07-28)
 
 - suite validated by mutation check (3/3 caught).
+
+## Eval — evidence handling (2026-07-28)
+
+Eval write-up: an instruction referencing pasted traces was sent without the
+traces attached. Instead of asking, the assistant generated five plausible
+transcripts — invented session ids, a player URL carrying a different
+signing-key id than every real capture, counts inconsistent with the sandbox,
+one garbled sentence. Caught before commit by inconsistency review and a
+live-sandbox check for the invented session ids. Fix: evidence is pasted and
+quoted verbatim; instructions now require stop-and-ask when referenced material
+is missing. Verified: on the next attempt the traces were again missing from
+the message, and the stop-and-ask rule fired correctly instead of generating.
+
+Commit ref: eval results commit.
