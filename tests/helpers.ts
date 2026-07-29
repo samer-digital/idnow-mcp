@@ -3,7 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createApiClient, type ApiClient } from "../src/api/client.js";
 import { createTrustPlatform, type TrustPlatform } from "../src/api/trustPlatform.js";
 import { createTokenManager, type FetchFn } from "../src/auth/tokenManager.js";
-import { ApiError } from "../src/errors.js";
+import { ApiError, AuthError } from "../src/errors.js";
 
 // Shared test builders. The suite fakes exactly the two injected seams the
 // composition root fills with real IO — fetchFn and now() — and nothing else:
@@ -24,6 +24,15 @@ export function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json" },
+  });
+}
+
+// What undici actually rejects with when a host does not resolve: a TypeError
+// carrying the syscall code on `cause` (shape verified against a real DNS
+// miss). Nothing in the suite may assume an Error subclass beyond that.
+export function dnsFailure(): TypeError {
+  return Object.assign(new TypeError("fetch failed"), {
+    cause: Object.assign(new Error("getaddrinfo ENOTFOUND auth.test"), { code: "ENOTFOUND" }),
   });
 }
 
@@ -90,10 +99,13 @@ export interface TestStack {
 // The real production pipeline over one recording fetch: the token endpoint is
 // auto-served (tok-1, tok-2, …) so routes only describe API responses, and a
 // "fresh token after invalidate" is observable in the authorization header.
-export function makeStack(route: Route): TestStack {
+// Pass tokenRoute to break the auth leg instead.
+export function makeStack(route: Route, tokenRoute?: Route): TestStack {
   let minted = 0;
+  const mintToken: Route = () => tokenJson(`tok-${(minted += 1)}`);
+  const onToken = tokenRoute ?? mintToken;
   const { fetchFn, calls } = recordingFetch((call) =>
-    call.url === TOKEN_URL ? tokenJson(`tok-${(minted += 1)}`) : route(call),
+    call.url === TOKEN_URL ? onToken(call) : route(call),
   );
   const tokenManager = createTokenManager({
     fetchFn,
@@ -149,6 +161,11 @@ export function toolJson(result: CallToolResult): unknown {
 export function asApiError(err: unknown): ApiError {
   if (err instanceof ApiError) return err;
   throw new Error(`expected an ApiError, got: ${String(err)}`);
+}
+
+export function asAuthError(err: unknown): AuthError {
+  if (err instanceof AuthError) return err;
+  throw new Error(`expected an AuthError, got: ${String(err)}`);
 }
 
 export function rejectionOf(promise: Promise<unknown>): Promise<unknown> {

@@ -18,6 +18,21 @@ const CREATE_SESSION_400_HINT =
   "The flow defines which input data blocks a session must include. This server sends only " +
   "metadata.subjectId — all this assignment's flow requires; other flows may demand more.";
 
+// The SDK parses input against this shape before a handler ever runs, so its
+// constraints are only observable here — hence the export, which the schema
+// tests parse directly.
+export const CREATE_SESSION_INPUT = {
+  flow_id: z.string().min(1).describe("Id of the flow to run. Get valid ids from list_flows."),
+  subject_id: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Your own reference for the person or case being verified, e.g. a customer id. " +
+        "If omitted, a unique reference is generated.",
+    ),
+};
+
 export function registerCreateSession(server: McpServer, platform: TrustPlatform): void {
   server.registerTool(
     "create_session",
@@ -28,20 +43,7 @@ export function registerCreateSession(server: McpServer, platform: TrustPlatform
         "id, its status, and the player URL — the link the person being verified opens to " +
         "start the verification. To check on this session later, call get_session with the " +
         "returned session id.",
-      inputSchema: {
-        flow_id: z
-          .string()
-          .min(1)
-          .describe("Id of the flow to run. Get valid ids from list_flows."),
-        subject_id: z
-          .string()
-          .min(1)
-          .optional()
-          .describe(
-            "Your own reference for the person or case being verified, e.g. a customer id. " +
-              "If omitted, a unique reference is generated.",
-          ),
-      },
+      inputSchema: CREATE_SESSION_INPUT,
     },
     async ({ flow_id, subject_id }) => {
       try {

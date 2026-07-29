@@ -7,9 +7,11 @@ import {
   apiCalls,
   bodyOf,
   captureTool,
+  dnsFailure,
   envelope,
   jsonResponse,
   makeStack,
+  tokenCalls,
   toolJson,
   toolText,
 } from "./helpers.js";
@@ -137,6 +139,51 @@ describe("list_sessions", () => {
       },
     });
     expect(calls).toHaveLength(0); // not even a token request went out
+  });
+});
+
+describe("auth leg failures", () => {
+  // The token request is the one fetch a tool cannot see; these pin what the
+  // model is told when it fails, since every wrong answer here sends the
+  // caller after the wrong problem (or crashes out as "internal").
+  const noApiCall = (): never => {
+    throw new Error("the API leg must not be reached when the token request fails");
+  };
+
+  it("a 5xx from the token endpoint is reported as transient, never as bad credentials", async () => {
+    const { platform, calls } = makeStack(noApiCall, () => new Response(null, { status: 503 }));
+    const handler = captureTool(registerListFlows, platform);
+
+    const result = await handler({});
+
+    expect(result.isError).toBe(true);
+    expect(toolJson(result)).toEqual({
+      error: {
+        code: "server_error",
+        message: "Trust Platform error (503) while requesting an access token. Try again.",
+      },
+    });
+    // The credentials are fine; saying otherwise would send the operator
+    // rotating a working secret.
+    expect(toolText(result)).not.toContain("IDNOW_CLIENT_SECRET");
+    expect(tokenCalls(calls)).toHaveLength(1); // no retry loop on the auth leg
+    expect(apiCalls(calls)).toHaveLength(0);
+  });
+
+  it("an unreachable auth host is reported as a network error, not an internal one", async () => {
+    const { platform, calls } = makeStack(noApiCall, () => Promise.reject(dnsFailure()));
+    const handler = captureTool(registerListFlows, platform);
+
+    const result = await handler({});
+
+    expect(result.isError).toBe(true);
+    expect(toolJson(result)).toEqual({
+      error: {
+        code: "network",
+        message: "Could not reach the sandbox (ENOTFOUND). Check connectivity.",
+      },
+    });
+    expect(apiCalls(calls)).toHaveLength(0);
   });
 });
 

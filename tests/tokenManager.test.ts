@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { TOKEN_EXPIRY_SKEW_MS, createTokenManager } from "../src/auth/tokenManager.js";
-import { AUTH_BASE, TOKEN_URL, bodyOf, headerOf, recordingFetch, tokenJson } from "./helpers.js";
+import {
+  AUTH_BASE,
+  TOKEN_URL,
+  asApiError,
+  asAuthError,
+  bodyOf,
+  dnsFailure,
+  headerOf,
+  recordingFetch,
+  rejectionOf,
+  tokenJson,
+} from "./helpers.js";
 
 const EXPIRES_IN_S = 3600;
 // A token minted at t=0 expires at 3_600_000, but the cache stops serving it
@@ -64,6 +75,53 @@ describe("tokenManager", () => {
     expect(a).toBe("tok-1");
     expect(b).toBe("tok-1");
     expect(calls).toHaveLength(1);
+  });
+
+  it("a failed refresh is not left inflight: the next getToken() starts a new request", async () => {
+    // First attempt fails, second succeeds. The clock never moves and nothing
+    // is ever cached, so a second request can only mean the manager stopped
+    // handing out the failed attempt.
+    let attempts = 0;
+    const { fetchFn, calls } = recordingFetch(() => {
+      attempts += 1;
+      return attempts === 1 ? new Response(null, { status: 503 }) : tokenJson("tok-2");
+    });
+    const manager = createTokenManager({
+      fetchFn,
+      now: () => 0,
+      authBase: AUTH_BASE,
+      clientId: "test-client-id",
+      clientSecret: "test-client-secret",
+    });
+
+    const err = asAuthError(await rejectionOf(manager.getToken()));
+    expect(err.status).toBe(503);
+    expect(calls).toHaveLength(1);
+
+    // Clearing `inflight` only on success would hand this caller the same
+    // rejected promise forever — one dead token endpoint would poison every
+    // later tool call in the process.
+    await expect(manager.getToken()).resolves.toBe("tok-2");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("a transport failure on the auth host rejects with a typed network error", async () => {
+    const { fetchFn } = recordingFetch(() => Promise.reject(dnsFailure()));
+    const manager = createTokenManager({
+      fetchFn,
+      now: () => 0,
+      authBase: AUTH_BASE,
+      clientId: "test-client-id",
+      clientSecret: "test-client-secret",
+    });
+
+    // Untyped, this escapes every catch on the way up and reaches the model as
+    // "internal" — the auth leg is the one fetch the client does not wrap.
+    const err = asApiError(await rejectionOf(manager.getToken()));
+
+    expect(err.kind).toBe("network");
+    expect(err.detail).toBe("ENOTFOUND");
+    expect(err.message).toBe("Could not reach the sandbox (ENOTFOUND). Check connectivity.");
   });
 
   it("invalidate() forces a fresh token request before expiry", async () => {

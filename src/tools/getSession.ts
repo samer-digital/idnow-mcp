@@ -3,6 +3,14 @@ import { z } from "zod";
 import type { TrustPlatform } from "../api/trustPlatform.js";
 import { errorResult, jsonResult } from "./results.js";
 
+// Exported for the schema tests; see the note in createSession.ts.
+export const GET_SESSION_INPUT = {
+  session_id: z
+    .string()
+    .min(1)
+    .describe("The session id, from create_session or list_sessions."),
+};
+
 export function registerGetSession(server: McpServer, platform: TrustPlatform): void {
   server.registerTool(
     "get_session",
@@ -12,12 +20,7 @@ export function registerGetSession(server: McpServer, platform: TrustPlatform): 
         "Get the current status and details of one verification session by id. Returns " +
         "status, outcome (NO_OUTCOME until the flow has finished), the caller's subject " +
         "reference, and created/updated timestamps.",
-      inputSchema: {
-        session_id: z
-          .string()
-          .min(1)
-          .describe("The session id, from create_session or list_sessions."),
-      },
+      inputSchema: GET_SESSION_INPUT,
       annotations: { readOnlyHint: true },
     },
     async ({ session_id }) => {

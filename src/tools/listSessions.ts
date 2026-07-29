@@ -23,6 +23,29 @@ interface SessionRow {
   readonly created_at: string | undefined;
 }
 
+// Exported for the schema tests; see the note in createSession.ts.
+export const LIST_SESSIONS_INPUT = {
+  flow_id: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Only list sessions of this flow. Omit to search across all flows."),
+  status: z
+    .string()
+    .optional()
+    .describe(
+      "Only return sessions with this status. One of: " +
+        `${SESSION_STATUSES.join(", ")} (any letter case).`,
+    ),
+  limit: z
+    .number()
+    .int()
+    .min(LIMIT_MIN)
+    .max(LIMIT_MAX)
+    .default(DEFAULT_LIMIT)
+    .describe(`Maximum number of sessions to return (${LIMIT_MIN}-${LIMIT_MAX}).`),
+};
+
 export function registerListSessions(server: McpServer, platform: TrustPlatform): void {
   server.registerTool(
     "list_sessions",
@@ -34,27 +57,7 @@ export function registerListSessions(server: McpServer, platform: TrustPlatform)
         "flow id, status, subject reference, and creation time, plus count (sessions " +
         "returned) and total (sessions existing across the queried flows, before status " +
         "filtering). Use get_session for full details on one session.",
-      inputSchema: {
-        flow_id: z
-          .string()
-          .min(1)
-          .optional()
-          .describe("Only list sessions of this flow. Omit to search across all flows."),
-        status: z
-          .string()
-          .optional()
-          .describe(
-            "Only return sessions with this status. One of: " +
-              `${SESSION_STATUSES.join(", ")} (any letter case).`,
-          ),
-        limit: z
-          .number()
-          .int()
-          .min(LIMIT_MIN)
-          .max(LIMIT_MAX)
-          .default(DEFAULT_LIMIT)
-          .describe(`Maximum number of sessions to return (${LIMIT_MIN}-${LIMIT_MAX}).`),
-      },
+      inputSchema: LIST_SESSIONS_INPUT,
       annotations: { readOnlyHint: true },
     },
     async ({ flow_id, status, limit }) => {
