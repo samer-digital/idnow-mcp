@@ -201,11 +201,21 @@ sessions existing across those flows before status filtering.
 
 This server is deliberately sandbox-shaped; in production the shape changes in
 known ways: webhooks instead of polling `get_session` for status; the
-streamable HTTP transport instead of stdio, secured the way the MCP
-authorization spec describes — OAuth 2.1 with PKCE, plus Dynamic Client
-Registration so clients onboard without manual setup; deployment on AWS via
-Terraform; credentials from a secrets manager instead of a `.env` file; and an
-audit log of every tool call.
+streamable HTTP transport instead of stdio; deployment on AWS via Terraform;
+credentials from a secrets manager instead of a `.env` file; and an audit log
+of every tool call.
+
+Authentication, per leg: today the client ↔ server connection is a local stdio
+pipe — no network endpoint, so the MCP authorization spec does not apply. The
+server ↔ Trust Platform leg is OAuth2 client credentials: machine-to-machine,
+no user, no browser, no authorization code — hence no PKCE, by design, and
+that leg stays client credentials even in production (secret moved to a
+secrets manager). What changes in a shared deployment is the first leg: the
+server runs the streamable HTTP transport and becomes an OAuth 2.1 protected
+resource per the MCP authorization spec — clients onboard via Dynamic Client
+Registration instead of manual setup, each user's agent completes an
+authorization-code + PKCE flow, and the server validates bearer tokens on
+every request.
 
 *Transparency: the core assignment was built within the 3–4 h timebox; the
 schema eval, the security section, the CI pipeline, and these notes were added
