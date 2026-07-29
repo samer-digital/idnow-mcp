@@ -18,7 +18,7 @@ what was wrong → the fix → commit ref.
   `https://auth.eu.platform.idnow.sx` answered 200; `client_secret_post`
   form-urlencoded accepted; `expires_in=86400`; flow fields `id` and `name`
   exactly as briefed.
-- Commit ref: stage 1 commit (fill in hash at commit time).
+- Commit ref: stage 1 commit `e535bb1`.
 
 ## Stage 2 — create-session body (2026-07-27)
 
@@ -38,7 +38,7 @@ what was wrong → the fix → commit ref.
 - Docs-vs-spec discrepancy, recorded: the generated spec advertises
   `multipart/form-data` with bracketed field names (`metadata[subjectId]`);
   the docs' curl example sends nested JSON. JSON works live (201) — we use JSON.
-- Commit ref: stage 2 commit (fill in hash at commit time).
+- Commit ref: stage 2 commit `d683322`.
 
 ## Stage 2 — facts confirmed live (2026-07-27)
 
@@ -78,7 +78,7 @@ what was wrong → the fix → commit ref.
   so the vocabulary never leaks into the tool layer), and smoke's probe steps
   now assert the discriminating case (`{page:2}` → envelope `number: 2`).
   CLAUDE.md endpoint map + Verify-first corrected.
-- Commit ref: stage 3 commit (fill in hash at commit time).
+- Commit ref: stage 3 commit `e595291`.
 
 ## Stage 3 — create_session subject_id decision (2026-07-27)
 
@@ -127,3 +127,62 @@ is missing. Verified: on the next attempt the traces were again missing from
 the message, and the stop-and-ask rule fired correctly instead of generating.
 
 Commit ref: eval results commit.
+
+## Post-completion review triage (2026-07-29)
+
+A multi-agent review of the finished repo produced 19 findings. Triaged before
+any edit: four groups fixed, the rest declined. Both halves are recorded, so
+the decision is reviewable instead of silent.
+
+**Fixed**
+
+- Auth-leg failures escaped the error taxonomy (`6e70ae8`). The token request
+  is the one fetch nobody wrapped — `client.ts` awaits `getToken()` outside
+  its try — so an unreachable auth host reached the model as `internal`
+  instead of the error table's network/timeout rows. Same pass:
+  `tokenRequestFailed` stopped blaming the credentials for every status (only
+  400/401 name IDNOW_CLIENT_ID / IDNOW_CLIENT_SECRET; 404 points at
+  IDNOW_AUTH_BASE; 429/5xx read as transient, and `mapApiError` maps them to
+  the same `rate_limited` / `server_error` rows as the API leg), an abort
+  during a body read now classifies as a timeout rather than a malformed
+  response, and an id interpolated into a 404 message is clipped like any
+  other server detail.
+- A surviving mutant contradicted the Stage 4 claim (`4425257`). "Validated by
+  mutation check (3/3 caught)" was true of the three mutants tried; the review
+  found a fourth — clear `inflight` only on success — that the suite missed,
+  because no test ever made a refresh fail. Added the refresh-failure paths
+  (token 5xx and a transport rejection, at both the manager and the tool
+  boundary) and direct zod-constraint tests. Re-run after: the mutant fails
+  exactly one test and the other 21 pass, which is itself the proof that the
+  old 12 would have let it through.
+- `engines` was factually wrong (`f5959b5`). `>=20.6` described the runtime,
+  not what `npm i` installs: Vite, via Vitest, requires
+  `^20.19.0 || >=22.12.0`. Corrected in package.json and the README. CI also
+  runs `npm run typecheck` now — `npm run build` compiles `src` only, so
+  tests/ and scripts/ were type-checked nowhere.
+- The production-path auth sentence applied PKCE to the wrong leg
+  (`0d96cb3`). The README now states authentication per leg: server ↔ Trust
+  Platform is client credentials, machine-to-machine, no PKCE by design, and
+  stays that way in production; PKCE and Dynamic Client Registration belong to
+  the client ↔ server leg, which today is a local stdio pipe with no network
+  endpoint at all.
+
+**Declined**
+
+- `list_sessions`' bounded status window: already disclosed in the tool
+  description, the README, and EVAL.md — a known limit, not a defect.
+- Flows pagination (page 1 only) and a short `expires_in` starving the token
+  cache: both latent on this account — it has one flow, and the live
+  `expires_in` is 86400s against a 60s skew. Production work, not sandbox work.
+- Strict response narrowing, and `raw` on the session shapes: recorded design
+  tradeoffs (narrow to what we read and fail loudly; `raw` feeds smoke's
+  discovery prints and is never read by tool code).
+- Smoke-script duplication and assorted efficiency items: refinements inside a
+  deliberately timeboxed take-home.
+
+No tool description and no schema text changed in any of the four fixes — the
+input shapes moved out of `registerTool` into exported consts with every
+`.describe()` string byte-identical, so EVAL.md's recorded runs still describe
+the server as it stands.
+
+Commit refs: inline above; this entry ships with the notes commit.
