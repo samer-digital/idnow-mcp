@@ -7,7 +7,9 @@ client-credentials auth against the staging environment.
 
 ## Requirements
 
-- Node.js ≥ 20.6 (native `fetch` and `--env-file` support)
+- Node.js `^20.19` or `≥ 22.12` — the floor the dev toolchain actually enforces
+  (Vite, pulled in by Vitest). The server itself only needs ≥ 20.6, for native
+  `fetch` and `--env-file`.
 - npm
 - The two staging credentials from the assignment email
 
