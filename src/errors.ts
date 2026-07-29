@@ -19,6 +19,21 @@ function clip(value: string, maxChars: number): string {
   return value.length > maxChars ? `${value.slice(0, maxChars)}…` : value;
 }
 
+// What the operator should actually check when the token leg fails. Only a
+// credential-shaped rejection may blame the credentials: a 404 means the
+// request reached the wrong host, and 429/5xx are the sandbox's problem, not
+// the secret's. "" = the status says nothing actionable.
+function tokenFailureGuidance(status: number | undefined): string {
+  if (status === 400 || status === 401) {
+    return "Check IDNOW_CLIENT_ID / IDNOW_CLIENT_SECRET (staging credentials).";
+  }
+  if (status === 404) return "The token endpoint was not found — check IDNOW_AUTH_BASE.";
+  if (status === 429 || (status !== undefined && status >= 500)) {
+    return "The sandbox's token endpoint is temporarily unavailable. Wait a moment and retry.";
+  }
+  return "";
+}
+
 export function tokenRequestFailed(
   status: number,
   oauthError?: string,
@@ -29,9 +44,9 @@ export function tokenRequestFailed(
     .map((value) => clip(value, OAUTH_FIELD_MAX_CHARS))
     .join(": ");
   const suffix = detail === "" ? "" : `, ${detail}`;
+  const guidance = tokenFailureGuidance(status);
   return new AuthError(
-    `Token request failed (HTTP ${status}${suffix}). ` +
-      "Check IDNOW_CLIENT_ID / IDNOW_CLIENT_SECRET (staging credentials).",
+    `Token request failed (HTTP ${status}${suffix}).${guidance === "" ? "" : ` ${guidance}`}`,
     status,
   );
 }
@@ -128,8 +143,15 @@ function errorName(err: unknown): string {
   return typeof name === "string" ? name : "";
 }
 
+// AbortSignal.timeout rejects with its reason — a DOMException named
+// TimeoutError — and it rejects the body read the same way it rejects the
+// fetch, since the timer keeps running after the headers land.
+export function isTimeoutFailure(err: unknown): boolean {
+  return errorName(err) === "TimeoutError";
+}
+
 export function fromFetchFailure(err: unknown, timeoutMs: number): ApiError {
-  if (errorName(err) === "TimeoutError") {
+  if (isTimeoutFailure(err)) {
     return new ApiError({
       kind: "timeout",
       code: "timeout",
@@ -191,11 +213,27 @@ export function mapApiError(err: unknown, ctx: ToolErrorContext = {}): ToolError
   if (err instanceof AuthError) {
     // The token refresh inside this tool call failed; the AuthError message
     // may carry OAuth detail, but the model only needs the actionable part.
+    // A busy or broken token endpoint is the same transient condition as on
+    // the API leg, so it maps to the same rows — telling the model to check
+    // the credentials there would send it after the wrong problem.
+    const { status } = err;
+    if (status === 429) {
+      return {
+        code: "rate_limited",
+        message:
+          "Rate limited by the sandbox while requesting an access token. Wait a moment and retry.",
+      };
+    }
+    if (status !== undefined && status >= 500) {
+      return {
+        code: "server_error",
+        message: `Trust Platform error (${status}) while requesting an access token. Try again.`,
+      };
+    }
+    const guidance = tokenFailureGuidance(status);
     return {
       code: "auth_failed",
-      message:
-        "Authentication with the sandbox failed. " +
-        "Check IDNOW_CLIENT_ID / IDNOW_CLIENT_SECRET (staging credentials).",
+      message: `Authentication with the sandbox failed.${guidance === "" ? "" : ` ${guidance}`}`,
     };
   }
   if (err instanceof ApiError) {
@@ -210,8 +248,10 @@ export function mapApiError(err: unknown, ctx: ToolErrorContext = {}): ToolError
           : { ...base, hint: ctx.invalidRequestHint };
       }
       case "not_found": {
-        const subject =
-          ctx.resource === undefined ? "Resource" : `${ctx.resource} '${ctx.id ?? "unknown id"}'`;
+        // The id echoed back came from the model and is as unbounded as any
+        // server detail, so it gets the same clip.
+        const id = ctx.id === undefined ? "unknown id" : clip(ctx.id, ERROR_DETAIL_MAX_CHARS);
+        const subject = ctx.resource === undefined ? "Resource" : `${ctx.resource} '${id}'`;
         return {
           code: err.code,
           message: `${subject} not found. Use list_flows / list_sessions to find valid ids.`,

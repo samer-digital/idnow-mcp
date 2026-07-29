@@ -4,6 +4,7 @@ import {
   apiHttpError,
   apiInvalidResponse,
   fromFetchFailure,
+  isTimeoutFailure,
 } from "../errors.js";
 import { log } from "../log.js";
 
@@ -100,7 +101,11 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
       try {
         const body: unknown = await res.json();
         return body;
-      } catch {
+      } catch (err) {
+        // Headers can arrive well before the body finishes: if our own timeout
+        // fires mid-stream the read rejects, and that is a timeout, not a
+        // sandbox that sent malformed JSON.
+        if (isTimeoutFailure(err)) throw fromFetchFailure(err, REQUEST_TIMEOUT_MS);
         throw apiInvalidResponse("response body was not valid JSON");
       }
     }

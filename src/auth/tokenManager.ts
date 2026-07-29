@@ -1,4 +1,9 @@
-import { tokenRequestFailed, tokenResponseInvalid } from "../errors.js";
+import {
+  fromFetchFailure,
+  isTimeoutFailure,
+  tokenRequestFailed,
+  tokenResponseInvalid,
+} from "../errors.js";
 import { log } from "../log.js";
 
 export const TOKEN_EXPIRY_SKEW_MS = 60_000;
@@ -53,31 +58,51 @@ async function readOauthError(
   };
 }
 
+// The token response's body can be cut short by our own timeout signal; that
+// is a transport failure like any other, not a token endpoint answering with a
+// shape we can't use. Anything else unreadable stays a parse miss.
+async function readTokenBody(res: Response): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch (err) {
+    if (isTimeoutFailure(err)) throw fromFetchFailure(err, TOKEN_REQUEST_TIMEOUT_MS);
+    return undefined;
+  }
+}
+
 export function createTokenManager(opts: TokenManagerOptions): TokenManager {
   let cached: { token: string; expiresAt: number } | null = null;
   let inflight: Promise<string> | null = null;
 
   async function refresh(): Promise<string> {
     const url = `${opts.authBase}/oidc/token`;
-    const res = await opts.fetchFn(url, {
-      method: "POST",
-      // Explicit header pins the exact documented value; letting fetch derive it
-      // from URLSearchParams would append a charset suffix.
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      // URLSearchParams percent-encodes the credentials; never template-string
-      // them into a body, and never put them in the URL (URLs get logged).
-      body: new URLSearchParams({
-        grant_type: "client_credentials",
-        client_id: opts.clientId,
-        client_secret: opts.clientSecret,
-      }),
-      signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
-    });
+    let res: Response;
+    try {
+      res = await opts.fetchFn(url, {
+        method: "POST",
+        // Explicit header pins the exact documented value; letting fetch derive it
+        // from URLSearchParams would append a charset suffix.
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        // URLSearchParams percent-encodes the credentials; never template-string
+        // them into a body, and never put them in the URL (URLs get logged).
+        body: new URLSearchParams({
+          grant_type: "client_credentials",
+          client_id: opts.clientId,
+          client_secret: opts.clientSecret,
+        }),
+        signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
+      });
+    } catch (err) {
+      // An unreachable auth host is a connectivity fault, not a rejected
+      // credential: it belongs in the error table's network/timeout rows, and
+      // an untyped throw here would reach the model as "internal".
+      throw fromFetchFailure(err, TOKEN_REQUEST_TIMEOUT_MS);
+    }
     if (!res.ok) {
       const oauth = await readOauthError(res);
       throw tokenRequestFailed(res.status, oauth.error, oauth.description);
     }
-    const parsed = parseTokenResponse(await res.json().catch(() => undefined));
+    const parsed = parseTokenResponse(await readTokenBody(res));
     if (parsed === null) throw tokenResponseInvalid();
     // Written before the promise settles, so a getToken() racing with our
     // awaiters takes the fast path instead of starting a second refresh.
